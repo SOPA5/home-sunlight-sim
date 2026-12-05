@@ -485,15 +485,15 @@ const saveLayout = () => { try { localStorage.setItem(LS_KEY, JSON.stringify(lay
 let P = params(), occ = buildOcc(P), day = null, itemStats = {}, fmap = null, selected = null, showMap = false;
 
 // ── 3D 장면 ────────────────────────────────────────────
-const PH_MODEL = (id) => `https://dl.polyhaven.org/file/ph-assets/Models/gltf/1k/${id}/${id}_1k.gltf`;
 const PH_TEX = (id, map) => `https://dl.polyhaven.org/file/ph-assets/Textures/jpg/1k/${id}/${id}_${map}_1k.jpg`;
 let three = null;
 async function initScene() {
   const THREE = await import('three');
-  const [{ OrbitControls }, { mergeGeometries }, { GLTFLoader }, { Sky }, { EffectComposer }, { RenderPass }, { GTAOPass }, { OutputPass }] = await Promise.all([
+  const [{ OrbitControls }, { mergeGeometries }, { GLTFLoader }, { Sky }, { EffectComposer }, { RenderPass }, { GTAOPass }, { OutputPass }, { KTX2Loader }, { MeshoptDecoder }] = await Promise.all([
     import('three/addons/controls/OrbitControls.js'), import('three/addons/utils/BufferGeometryUtils.js'), import('three/addons/loaders/GLTFLoader.js'),
     import('three/addons/objects/Sky.js'), import('three/addons/postprocessing/EffectComposer.js'), import('three/addons/postprocessing/RenderPass.js'),
-    import('three/addons/postprocessing/GTAOPass.js'), import('three/addons/postprocessing/OutputPass.js')]);
+    import('three/addons/postprocessing/GTAOPass.js'), import('three/addons/postprocessing/OutputPass.js'),
+    import('three/addons/loaders/KTX2Loader.js'), import('three/addons/libs/meshopt_decoder.module.js')]);
   const host = $('scene');
   const renderer = new THREE.WebGLRenderer({ antialias: true });
   renderer.setPixelRatio(Math.min(devicePixelRatio, 1.25));
@@ -613,7 +613,7 @@ async function initScene() {
   scene.add(hemi);
   const sunLight = new THREE.DirectionalLight(0xfff1d6, 3.5);
   sunLight.castShadow = true;
-  const ms = Math.min(4096, renderer.capabilities.maxTextureSize);
+  const ms = Math.min(2048, renderer.capabilities.maxTextureSize);
   sunLight.shadow.mapSize.set(ms, ms);
   sunLight.shadow.bias = -0.0003; sunLight.shadow.normalBias = 0.04; sunLight.shadow.radius = 4; sunLight.shadow.blurSamples = 12;
   sunLight.shadow.camera.near = 1; sunLight.shadow.camera.far = 5200;
@@ -645,12 +645,12 @@ async function initScene() {
     for (const pt of d.extra ?? []) g.add(partMesh(pt, it.id));
     groups[it.id] = g; furn.add(g);
   }
-  // Poly Haven 모델은 질감 이미지를 다른 폴더(Models/jpg)에 둔다 → 주소를 바꿔 준다
+  // models/*.glb = Poly Haven 모델을 폴리곤 줄이기 + Meshopt(모양) + KTX2(질감)로 압축한 것
   const manager = new THREE.LoadingManager();
-  manager.setURLModifier((u) => u.replace(/\/Models\/gltf\/1k\/([^/]+)\/textures\//, '/Models/jpg/1k/$1/'));
   manager.onProgress = () => invalidate();
-  const loader = new GLTFLoader(manager), modelCache = {};
-  const getModel = (id) => (modelCache[id] ??= loader.loadAsync(PH_MODEL(id)).then((gl) => gl.scene));
+  const ktx2 = new KTX2Loader(manager).setTranscoderPath(import.meta.resolve('three/addons/libs/basis/')).detectSupport(renderer);
+  const loader = new GLTFLoader(manager).setKTX2Loader(ktx2).setMeshoptDecoder(MeshoptDecoder), modelCache = {};
+  const getModel = (id) => (modelCache[id] ??= loader.loadAsync(`models/${id}.glb`).then((gl) => gl.scene));
   const box3 = new THREE.Box3();
   async function loadModels(onProgress, onDone) {
     const todo = DEFS.filter((d) => d.models);
@@ -863,7 +863,7 @@ async function initScene() {
 
   // 블렌더용 장면 내보내기: 보조 표시를 숨기고 카메라·해 정보를 함께 담는다
   async function exportGLB() {
-    const { GLTFExporter } = await import('three/addons/exporters/GLTFExporter.js');
+    const [{ GLTFExporter }, TextureUtils] = await Promise.all([import('three/addons/exporters/GLTFExporter.js'), import('three/addons/utils/WebGLTextureUtils.js')]);
     const hide = [sky, selBox, mapPlane, sunBall, path, marker].filter((o) => o.visible);
     hide.forEach((o) => { o.visible = false; });
     const cam = camera.clone(); cam.name = 'RenderCamera';
@@ -872,7 +872,7 @@ async function initScene() {
     Object.assign(info.userData, { sx: s.x, sy: s.y, sz: s.z, alt: day.alt[m], date: $('dateOut').textContent, time: hhmm(m) });
     scene.add(cam, info);
     try {
-      return await new GLTFExporter().parseAsync(scene, { binary: true, onlyVisible: true, maxTextureSize: 1024 });
+      return await new GLTFExporter().setTextureUtils(TextureUtils).parseAsync(scene, { binary: true, onlyVisible: true, maxTextureSize: 1024 });
     } finally {
       scene.remove(cam, info);
       hide.forEach((o) => { o.visible = true; });
@@ -888,11 +888,12 @@ async function initScene() {
   addEventListener('resize', resize);
   resize();
   setView('inside');
-  renderer.setAnimationLoop(() => {
+  // 바뀌는 동안은 가볍게 그리고, 멈추고 0.15초 뒤 고화질(구석 그림자)로 한 번 더 그린다
+  let settle = 0;
+  renderer.setAnimationLoop((t) => {
     const moving = controls.update();
-    if (!dirty && !moving) return;
-    dirty = false;
-    if (hq) composer.render(); else renderer.render(scene, camera);
+    if (moving || dirty) { dirty = false; settle = t; renderer.render(scene, camera); return; }
+    if (settle && t - settle > 150) { settle = 0; if (hq) composer.render(); }
   });
   return { setView, applyGeometry, applySun, applyMap, select: markSel, syncItem, loadModels, exportGLB,
     setQuality(on) { hq = on; resize(); },
