@@ -1,0 +1,476 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>우리 집 햇빛 시뮬레이터</title>
+<meta name="description" content="서울 남향 아파트 10층 거실에 날짜·시간별로 드는 햇빛과 하루 일조 시간을 계산해 보여 주는 3D 시뮬레이터">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%2317223b'/%3E%3Ccircle cx='44' cy='18' r='9' fill='%23ffd34d'/%3E%3Crect x='10' y='26' width='30' height='28' rx='2' fill='none' stroke='%23e8eef8' stroke-width='4'/%3E%3Cline x1='25' y1='26' x2='25' y2='54' stroke='%23e8eef8' stroke-width='3'/%3E%3Cpath d='M12 52 L38 52 L54 62 L20 62 Z' fill='%23ffd34d' opacity='.85'/%3E%3C/svg%3E">
+<style>
+  :root { --bg:#0f1626; --panel:rgba(15,22,38,.92); --line:#2a3754; --text:#e8eef8; --muted:#9fb0cc; --sun:#ffd34d; --accent:#7cc4ff; }
+  * { box-sizing:border-box; }
+  html,body { margin:0; height:100%; background:var(--bg); color:var(--text); font:15px/1.5 system-ui,-apple-system,"Malgun Gothic","Apple SD Gothic Neo",sans-serif; }
+  #scene { position:fixed; inset:0 360px 0 0; }
+  #scene canvas { display:block; width:100%; height:100%; }
+  #panel { position:fixed; top:0; right:0; bottom:0; width:360px; overflow-y:auto; background:var(--panel); border-left:1px solid var(--line); padding:16px 18px 24px; }
+  h1 { font-size:19px; margin:0; }
+  .sub { color:var(--muted); margin:2px 0 12px; font-size:13px; }
+  .row { display:flex; gap:8px; margin-bottom:12px; }
+  button { font:inherit; color:var(--text); background:#22304d; border:1px solid #34456a; border-radius:8px; padding:7px 10px; cursor:pointer; }
+  button:hover { background:#2b3c60; }
+  button:focus-visible, input:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
+  .row button { flex:1; }
+  .ctl { margin:10px 0 4px; }
+  .ctl label { display:flex; justify-content:space-between; font-size:14px; }
+  .ctl output { color:var(--sun); font-variant-numeric:tabular-nums; }
+  input[type=range] { width:100%; accent-color:var(--sun); margin:4px 0 0; }
+  .quick { display:flex; gap:6px; flex-wrap:wrap; margin:6px 0 2px; }
+  .quick button { padding:3px 9px; font-size:13px; }
+  #graph { width:100%; height:150px; display:block; margin:12px 0 4px; background:#0b1120; border:1px solid var(--line); border-radius:8px; cursor:crosshair; }
+  .legend { display:flex; gap:14px; font-size:12px; color:var(--muted); }
+  .legend i { display:inline-block; width:10px; height:10px; border-radius:2px; margin-right:4px; vertical-align:-1px; }
+  .stats { margin:12px 0; padding:10px 12px; background:#131d33; border:1px solid var(--line); border-radius:10px; font-size:14px; }
+  .stats div { display:flex; justify-content:space-between; gap:8px; }
+  .stats b { color:var(--sun); font-variant-numeric:tabular-nums; font-weight:600; }
+  .stats .big b { font-size:17px; }
+  details { border-top:1px solid var(--line); padding-top:8px; margin-top:10px; }
+  summary { cursor:pointer; font-weight:600; }
+  .note { color:var(--muted); font-size:12px; margin-top:14px; }
+  #badge { position:fixed; left:12px; top:12px; padding:6px 10px; border-radius:8px; font-size:13px; background:#1d2a45; display:none; }
+  #fallback { position:fixed; inset:0 360px 0 0; display:none; place-items:center; padding:20px; text-align:center; color:var(--muted); }
+  @media (max-width: 760px) {
+    #scene, #fallback { inset:0 0 50% 0; }
+    #panel { top:50%; width:auto; left:0; border-left:0; border-top:1px solid var(--line); }
+  }
+</style>
+<script type="importmap">
+{ "imports": {
+  "three": "https://cdn.jsdelivr.net/npm/three@0.187.0/build/three.module.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.187.0/examples/jsm/"
+} }
+</script>
+</head>
+<body>
+<div id="scene" role="img" aria-label="거실과 앞 건물, 햇빛을 보여 주는 3D 장면. 마우스로 돌려 볼 수 있습니다."></div>
+<div id="fallback">이 브라우저에서 3D 화면(WebGL)을 열 수 없습니다. 오른쪽 계산 결과와 그래프는 그대로 쓸 수 있습니다.</div>
+<div id="badge" role="status"></div>
+
+<aside id="panel">
+  <h1>우리 집 햇빛 시뮬레이터</h1>
+  <p class="sub">서울 · 아파트 10층 거실 · 창 폭 3m</p>
+
+  <div class="row">
+    <button id="viewBtn" type="button">바깥 보기</button>
+    <button id="playBtn" type="button" aria-pressed="false">▶ 하루 재생</button>
+  </div>
+
+  <div class="ctl">
+    <label for="date">날짜 <output id="dateOut" for="date"></output></label>
+    <input type="range" id="date" min="1" max="365" step="1">
+    <div class="quick" aria-label="빠른 날짜">
+      <button type="button" data-md="3-20">춘분</button>
+      <button type="button" data-md="6-21">하지</button>
+      <button type="button" data-md="9-23">추분</button>
+      <button type="button" data-md="12-22">동지</button>
+      <button type="button" data-md="today">오늘</button>
+    </div>
+  </div>
+  <div class="ctl">
+    <label for="time">시간 <output id="timeOut" for="time"></output></label>
+    <input type="range" id="time" min="0" max="1439" step="1">
+  </div>
+
+  <canvas id="graph" role="img" aria-label="하루 동안 해 고도와 창에 해가 드는 비율 그래프. 클릭하면 그 시각으로 이동합니다."></canvas>
+  <div class="legend"><span><i style="background:#ff9d4d"></i>해 고도</span><span><i style="background:rgba(255,211,77,.55)"></i>창에 해 드는 비율</span></div>
+
+  <div class="stats" aria-live="polite">
+    <div><span>해 위치</span><b id="sunOut"></b></div>
+    <div><span>해 뜸 · 해 짐</span><b id="riseOut"></b></div>
+    <div><span>해가 가장 높을 때</span><b id="noonOut"></b></div>
+    <div><span>지금 창에 해 드는 비율</span><b id="fracOut"></b></div>
+    <hr style="border:0;border-top:1px solid var(--line);margin:8px 0">
+    <div class="big"><span>하루 합계 · 창 일부라도</span><b id="anyOut"></b></div>
+    <div class="big"><span>하루 합계 · 창 절반 이상</span><b id="halfOut"></b></div>
+  </div>
+
+  <details open>
+    <summary>집 · 창</summary>
+    <div class="ctl">
+      <label for="orient">창 방향 <output id="orientOut" for="orient"></output></label>
+      <input type="range" id="orient" min="135" max="225" step="1" value="180">
+    </div>
+    <div class="ctl">
+      <label for="sill">창턱 높이 <output id="sillOut" for="sill"></output></label>
+      <input type="range" id="sill" min="0" max="1.2" step="0.05" value="0">
+    </div>
+    <div class="ctl">
+      <label for="top">창 위끝 높이 <output id="topOut" for="top"></output></label>
+      <input type="range" id="top" min="1.8" max="2.4" step="0.05" value="2.2">
+    </div>
+  </details>
+
+  <details open>
+    <summary>앞 건물</summary>
+    <div class="ctl">
+      <label for="dist">거리 <output id="distOut" for="dist"></output></label>
+      <input type="range" id="dist" min="10" max="150" step="1" value="80">
+    </div>
+    <div class="ctl">
+      <label for="height">높이 <output id="heightOut" for="height"></output></label>
+      <input type="range" id="height" min="0" max="100" step="0.5" value="42">
+    </div>
+  </details>
+
+  <p class="note">가정: 서울(37.57°N, 126.98°E), 한국 표준시. 층고 2.8m라 거실 바닥은 지면에서 25.2m. 거실 5×6m, 천장 2.4m, 앞 건물 폭 60m. 해 위치는 NOAA 계산식, 일조는 창을 12×8칸으로 나눠 1분 간격으로 셉니다. 구름·반사광은 빼고 계산합니다.</p>
+</aside>
+
+<script type="module">
+// ── 고정 조건 ──────────────────────────────────────────
+const LAT = 37.5665, LON = 126.9780, TZ = 9;
+const FLOOR_H = 2.8, F = 9 * FLOOR_H;          // 10층 바닥 높이
+const ROOM = { w: 5, d: 6, h: 2.4 }, WIN_W = 3, WALL_T = 0.2;
+const FB = { w: 60, d: 15 };                    // 앞 건물 폭·두께
+const BLD = { w: 30, d: 12, h: 15 * FLOOR_H };  // 우리 동
+const NX = 12, NY = 8;
+const rad = Math.PI / 180, deg = 180 / Math.PI;
+
+// ── 해 위치 (NOAA 일사 계산식) ─────────────────────────
+// year, doy(1=1월 1일), minutes(한국 시각 0~1439) → 고도·방위(도, 방위는 북=0 시계방향)
+function sunPosition(year, doy, minutes) {
+  const jd = Date.UTC(year, 0, doy) / 86400000 + 2440587.5 + (minutes / 60 - TZ) / 24;
+  const T = (jd - 2451545) / 36525;
+  const L0 = ((280.46646 + T * (36000.76983 + T * 0.0003032)) % 360 + 360) % 360;
+  const M = 357.52911 + T * (35999.05029 - 0.0001537 * T);
+  const e = 0.016708634 - T * (0.000042037 + 0.0000001267 * T);
+  const C = Math.sin(M * rad) * (1.914602 - T * (0.004817 + 0.000014 * T))
+          + Math.sin(2 * M * rad) * (0.019993 - 0.000101 * T) + Math.sin(3 * M * rad) * 0.000289;
+  const omega = 125.04 - 1934.136 * T;
+  const lambda = L0 + C - 0.00569 - 0.00478 * Math.sin(omega * rad);
+  const eps0 = 23 + (26 + (21.448 - T * (46.815 + T * (0.00059 - T * 0.001813))) / 60) / 60;
+  const eps = eps0 + 0.00256 * Math.cos(omega * rad);
+  const decl = Math.asin(Math.sin(eps * rad) * Math.sin(lambda * rad));
+  const y = Math.tan(eps * rad / 2) ** 2;
+  const eot = 4 * deg * (y * Math.sin(2 * L0 * rad) - 2 * e * Math.sin(M * rad)
+            + 4 * e * y * Math.sin(M * rad) * Math.cos(2 * L0 * rad)
+            - 0.5 * y * y * Math.sin(4 * L0 * rad) - 1.25 * e * e * Math.sin(2 * M * rad));
+  const tst = ((minutes + eot + 4 * LON - 60 * TZ) % 1440 + 1440) % 1440;
+  const ha = (tst / 4 - 180) * rad, lat = LAT * rad;
+  const cosZ = Math.sin(lat) * Math.sin(decl) + Math.cos(lat) * Math.cos(decl) * Math.cos(ha);
+  const alt = 90 - Math.acos(Math.min(1, Math.max(-1, cosZ))) * deg;
+  const az = (Math.atan2(Math.sin(ha), Math.cos(ha) * Math.sin(lat) - Math.tan(decl) * Math.cos(lat)) * deg + 180 + 360) % 360;
+  return { alt, az };
+}
+
+// 창 기준 좌표: +z = 창 바깥(창 방향), +y = 위, +x = 창 방향에서 왼쪽으로 90°
+function sunLocal(alt, az, winAz) {
+  const c = Math.cos(alt * rad), d = (az - winAz) * rad;
+  return { x: -c * Math.sin(d), y: Math.sin(alt * rad), z: c * Math.cos(d) };
+}
+
+// 창 격자 점마다 해 쪽 광선이 앞 건물(상자)에 막히는지 → 해 드는 비율 0~1
+function litFraction(s, p) {
+  if (s.y <= 0 || s.z <= 0) return 0;          // 해가 지평선 아래거나 창 뒤쪽
+  if (p.height <= 0) return 1;
+  const t0 = p.dist / s.z, t1 = (p.dist + FB.d) / s.z;
+  let lit = 0;
+  for (let j = 0; j < NY; j++) {
+    const py = F + p.sill + (j + 0.5) * (p.top - p.sill) / NY;
+    if (py + s.y * t0 >= p.height) { lit += NX; continue; } // 건물 지붕 위로 지나감
+    const tEnd = Math.min(t1, (p.height - py) / s.y);
+    for (let i = 0; i < NX; i++) {
+      const px = -WIN_W / 2 + (i + 0.5) * WIN_W / NX;
+      const xa = px + s.x * t0, xb = px + s.x * tEnd;
+      const blocked = Math.max(xa, xb) >= -FB.w / 2 && Math.min(xa, xb) <= FB.w / 2;
+      if (!blocked) lit++;
+    }
+  }
+  return lit / (NX * NY);
+}
+
+// 하루 1분 간격 계산 (UI와 무관한 순수 함수)
+function computeDay(year, doy, p) {
+  const alt = new Float32Array(1440), frac = new Float32Array(1440), dirs = [];
+  let any = 0, half = 0, front = 0, rise = null, set = null, noon = 0;
+  for (let m = 0; m < 1440; m++) {
+    const sp = sunPosition(year, doy, m), s = sunLocal(sp.alt, sp.az, p.orient);
+    alt[m] = sp.alt; dirs.push(s);
+    const f = litFraction(s, p); frac[m] = f;
+    if (f > 0) any++;
+    if (f >= 0.5) half++;
+    if (s.y > 0 && s.z > 0) front++;
+    if (sp.alt > -0.833) { if (rise === null) rise = m; set = m; } // 대기 굴절 포함 일출·일몰 기준
+    if (sp.alt > alt[noon]) noon = m;
+  }
+  return { alt, frac, dirs, any, half, front, rise, set, noon };
+}
+
+// ── 자체 점검: index.html?test ─────────────────────────
+function selfTest() {
+  const base = { orient: 180, sill: 0, top: 2.2, dist: 80, height: 42 };
+  const maxAlt = (doy) => { const d = computeDay(2026, doy, base); return d.alt[d.noon]; };
+  const doyOf = (m, d) => (Date.UTC(2026, m - 1, d) - Date.UTC(2026, 0, 0)) / 86400000;
+  const near = (a, b, tol) => Math.abs(a - b) <= tol;
+  const results = [];
+  const check = (name, ok, info) => { results.push(ok); console[ok ? 'log' : 'error'](`${ok ? 'PASS' : 'FAIL'} ${name}`, info ?? ''); };
+  const s = maxAlt(doyOf(6, 21)), w = maxAlt(doyOf(12, 22)), e = maxAlt(doyOf(3, 20));
+  check('하지 남중 고도 ≈ 75.9°', near(s, 75.9, 1), s.toFixed(2));
+  check('동지 남중 고도 ≈ 29.0°', near(w, 29.0, 1), w.toFixed(2));
+  check('춘분 남중 고도 ≈ 52.4°', near(e, 52.4, 1), e.toFixed(2));
+  const d0 = computeDay(2026, doyOf(12, 22), { ...base, height: 0 });
+  check('앞 건물 없음: 두 합계 = 창 앞 해 시간', d0.any === d0.half && d0.any === d0.front, [d0.any, d0.half, d0.front]);
+  const d1 = computeDay(2026, doyOf(12, 22), { ...base, height: 100, dist: 10 });
+  check('높고 가까운 앞 건물: 동지 일조 0', d1.any === 0 && d1.half === 0, [d1.any, d1.half]);
+  const d2 = computeDay(2026, doyOf(12, 22), base);
+  check('합계 순서: 절반 이상 ≤ 일부라도 ≤ 창 앞 해 시간', d2.half <= d2.any && d2.any <= d2.front, [d2.half, d2.any, d2.front]);
+  const pass = results.filter(Boolean).length;
+  const badge = document.getElementById('badge');
+  badge.style.display = 'block';
+  badge.textContent = `자체 점검 ${pass}/${results.length} 통과`;
+  badge.style.background = pass === results.length ? '#1f5135' : '#6b2330';
+  window.__selfTest = { pass, total: results.length };
+}
+
+// ── 화면 상태 ──────────────────────────────────────────
+const $ = (id) => document.getElementById(id);
+const nowKst = new Date(Date.now() + TZ * 3600000);
+const YEAR = nowKst.getUTCFullYear();
+const DAYS = (Date.UTC(YEAR + 1, 0, 1) - Date.UTC(YEAR, 0, 1)) / 86400000;
+const doyFromMD = (m, d) => (Date.UTC(YEAR, m - 1, d) - Date.UTC(YEAR, 0, 0)) / 86400000;
+const TODAY = doyFromMD(nowKst.getUTCMonth() + 1, nowKst.getUTCDate());
+$('date').max = DAYS; $('date').value = TODAY;
+$('time').value = nowKst.getUTCHours() * 60 + nowKst.getUTCMinutes();
+
+const params = () => ({
+  orient: +$('orient').value, sill: +$('sill').value, top: +$('top').value,
+  dist: +$('dist').value, height: +$('height').value,
+});
+const hhmm = (m) => `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
+const dur = (m) => `${Math.floor(m / 60)}시간 ${m % 60}분`;
+const dirName = (a) => ['북', '북북동', '북동', '동북동', '동', '동남동', '남동', '남남동', '남', '남남서', '남서', '서남서', '서', '서북서', '북서', '북북서'][Math.round(a / 22.5) % 16];
+let day = null;
+
+// ── 3D 장면 ────────────────────────────────────────────
+let three = null;
+async function initScene() {
+  const THREE = await import('three');
+  const { OrbitControls } = await import('three/addons/controls/OrbitControls.js');
+  const host = $('scene');
+  const renderer = new THREE.WebGLRenderer({ antialias: true });
+  renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+  renderer.shadowMap.enabled = true;
+  renderer.shadowMap.type = THREE.PCFShadowMap;
+  renderer.toneMapping = THREE.ACESFilmicToneMapping;
+  host.appendChild(renderer.domElement);
+
+  const scene = new THREE.Scene();
+  const camera = new THREE.PerspectiveCamera(70, 1, 0.05, 4000);
+  const controls = new OrbitControls(camera, renderer.domElement);
+  controls.enableDamping = true;
+
+  const wallMat = new THREE.MeshStandardMaterial({ color: 0xeeeae2, roughness: 0.9 });
+  const floorMat = new THREE.MeshStandardMaterial({ color: 0xc8a27a, roughness: 0.8 });
+  const fbMat = new THREE.MeshStandardMaterial({ color: 0x9aa3ad, roughness: 0.9 });
+  const unit = new THREE.BoxGeometry(1, 1, 1);
+  const box = (mat) => { const m = new THREE.Mesh(unit, mat); m.castShadow = m.receiveShadow = true; scene.add(m); return m; };
+  const setBox = (m, x0, x1, y0, y1, z0, z1) => {
+    const ok = x1 - x0 > 1e-3 && y1 - y0 > 1e-3 && z1 - z0 > 1e-3;
+    m.visible = ok;
+    if (ok) { m.scale.set(x1 - x0, y1 - y0, z1 - z0); m.position.set((x0 + x1) / 2, (y0 + y1) / 2, (z0 + z1) / 2); }
+  };
+
+  // 우리 동: 거실 자리만 비운 덩어리들
+  const hw = ROOM.w / 2, top = F + ROOM.h;
+  setBox(box(wallMat), -BLD.w / 2, BLD.w / 2, 0, F, -BLD.d, 0);             // 아래층
+  setBox(box(floorMat), -hw, hw, F, F + 0.02, -ROOM.d, 0);                   // 거실 바닥
+  setBox(box(wallMat), -BLD.w / 2, BLD.w / 2, top, BLD.h, -BLD.d, 0);        // 위층
+  setBox(box(wallMat), -BLD.w / 2, -hw, F, top, -BLD.d, 0);                  // 왼쪽 세대
+  setBox(box(wallMat), hw, BLD.w / 2, F, top, -BLD.d, 0);                    // 오른쪽 세대
+  setBox(box(wallMat), -hw, hw, F, top, -BLD.d, -ROOM.d);                    // 뒤쪽
+  const wall = { below: box(wallMat), above: box(wallMat), left: box(wallMat), right: box(wallMat) };
+  const frontB = box(fbMat);
+
+  const ground = new THREE.Mesh(new THREE.PlaneGeometry(3000, 3000), new THREE.MeshStandardMaterial({ color: 0x7d8f6a, roughness: 1 }));
+  ground.rotation.x = -Math.PI / 2; ground.receiveShadow = true; scene.add(ground);
+
+  const hemi = new THREE.HemisphereLight(0xbfd8ff, 0xd8d0c4, 1);
+  scene.add(hemi);
+  const sunLight = new THREE.DirectionalLight(0xfff1d6, 3.2);
+  sunLight.castShadow = true;
+  const ms = Math.min(4096, renderer.capabilities.maxTextureSize);
+  sunLight.shadow.mapSize.set(ms, ms);
+  sunLight.shadow.bias = -0.0004; sunLight.shadow.normalBias = 0.03;
+  sunLight.shadow.camera.near = 1; sunLight.shadow.camera.far = 1600;
+  scene.add(sunLight, sunLight.target);
+
+  const sunBall = new THREE.Mesh(new THREE.SphereGeometry(4, 24, 16), new THREE.MeshBasicMaterial({ color: 0xffd34d }));
+  scene.add(sunBall);
+  const pathGeo = new THREE.BufferGeometry();
+  const path = new THREE.Line(pathGeo, new THREE.LineBasicMaterial({ color: 0xffb347 }));
+  scene.add(path);
+
+  const center = new THREE.Vector3(0, F, 0);
+  const SUN_R = 140; // 표시용 해 궤도 반지름(빛 방향 계산과 무관)
+  let view = 'inside';
+
+  function setView(v) {
+    view = v;
+    const p = params();
+    if (v === 'inside') {
+      camera.fov = 70;
+      camera.position.set(0.9, F + 1.6, -5.4);
+      controls.target.set(0, F + 0.7, -2.6);
+      controls.minDistance = 0.5; controls.maxDistance = 3.2;
+    } else {
+      camera.fov = 50;
+      camera.position.set(-240, 140, -60);
+      controls.target.set(0, 35, p.dist / 2);
+      controls.minDistance = 20; controls.maxDistance = 700;
+    }
+    camera.updateProjectionMatrix();
+    updateShadowBox();
+    $('viewBtn').textContent = v === 'inside' ? '바깥 보기' : '실내 보기';
+  }
+
+  function updateShadowBox() {
+    const c = sunLight.shadow.camera, p = params();
+    const r = view === 'inside' ? 12 : 220;
+    c.left = -r; c.right = r; c.top = r; c.bottom = -r; c.updateProjectionMatrix();
+    sunLight.target.position.copy(view === 'inside' ? new THREE.Vector3(0, F + 1, -3) : new THREE.Vector3(0, 0, p.dist / 2));
+  }
+
+  function applyGeometry(p) {
+    const wy0 = F + p.sill, wy1 = F + p.top, z0 = -WALL_T;
+    setBox(wall.below, -hw, hw, F, wy0, z0, 0);
+    setBox(wall.above, -hw, hw, wy1, top, z0, 0);
+    setBox(wall.left, -hw, -WIN_W / 2, wy0, wy1, z0, 0);
+    setBox(wall.right, WIN_W / 2, hw, wy0, wy1, z0, 0);
+    setBox(frontB, -FB.w / 2, FB.w / 2, 0, p.height, p.dist, p.dist + FB.d);
+    const pts = [];
+    day.dirs.forEach((s) => { if (s.y > 0) pts.push(center.x + s.x * SUN_R, center.y + s.y * SUN_R, center.z + s.z * SUN_R); });
+    pathGeo.setAttribute('position', new THREE.Float32BufferAttribute(pts, 3));
+    pathGeo.computeBoundingSphere();
+    updateShadowBox();
+  }
+
+  const night = new THREE.Color(0x0b1020), dusk = new THREE.Color(0xf0a070), sky = new THREE.Color(0x8ec5ff);
+  function applySun(s, altDeg) {
+    sunBall.position.set(center.x + s.x * SUN_R, center.y + s.y * SUN_R, center.z + s.z * SUN_R);
+    sunBall.visible = altDeg > -2;
+    const up = altDeg > 0;
+    sunLight.visible = up;
+    sunLight.position.copy(sunLight.target.position).add(new THREE.Vector3(s.x, s.y, s.z).multiplyScalar(700));
+    const k = Math.max(0, Math.min(1, (altDeg + 6) / 16));
+    hemi.intensity = 0.35 + 0.7 * k;
+    sunLight.intensity = 3.2 * Math.min(1, Math.max(0, altDeg) / 8);
+    const bg = altDeg < 10 ? night.clone().lerp(dusk, k) : dusk.clone().lerp(sky, Math.min(1, (altDeg - 10) / 20));
+    scene.background = bg;
+  }
+
+  function resize() {
+    const w = host.clientWidth, h = host.clientHeight;
+    renderer.setSize(w, h, false); camera.aspect = w / h; camera.updateProjectionMatrix();
+  }
+  addEventListener('resize', resize);
+  resize();
+  setView('inside');
+  renderer.setAnimationLoop(() => { controls.update(); renderer.render(scene, camera); });
+  return { setView, applyGeometry, applySun, get view() { return view; } };
+}
+
+// ── 그래프 ─────────────────────────────────────────────
+const graph = $('graph'), g = graph.getContext('2d');
+function drawGraph(minute) {
+  const dpr = devicePixelRatio || 1, W = graph.clientWidth, H = graph.clientHeight;
+  graph.width = W * dpr; graph.height = H * dpr; g.setTransform(dpr, 0, 0, dpr, 0, 0);
+  const pl = 6, pr = 6, pt = 8, pb = 18, iw = W - pl - pr, ih = H - pt - pb;
+  const X = (m) => pl + (m / 1440) * iw, Y = (v) => pt + ih - v * ih;
+  g.clearRect(0, 0, W, H);
+  g.strokeStyle = '#22304d'; g.fillStyle = '#7f90ad'; g.font = '11px system-ui'; g.lineWidth = 1;
+  for (let h = 0; h <= 24; h += 3) {
+    const x = X(h * 60); g.beginPath(); g.moveTo(x, pt); g.lineTo(x, pt + ih); g.stroke();
+    if (h % 6 === 0) { g.textAlign = h === 0 ? 'left' : h === 24 ? 'right' : 'center'; g.fillText(`${h}시`, x, H - 4); }
+  }
+  // 창 일조 비율(0~100%)
+  g.fillStyle = 'rgba(255,211,77,.55)'; g.beginPath(); g.moveTo(X(0), Y(0));
+  for (let m = 0; m < 1440; m++) g.lineTo(X(m), Y(day.frac[m]));
+  g.lineTo(X(1440), Y(0)); g.closePath(); g.fill();
+  // 해 고도(0~90°)
+  g.strokeStyle = '#ff9d4d'; g.lineWidth = 2; g.beginPath(); let on = false;
+  for (let m = 0; m < 1440; m++) {
+    const a = day.alt[m];
+    if (a > 0) { on ? g.lineTo(X(m), Y(a / 90)) : g.moveTo(X(m), Y(a / 90)); on = true; } else on = false;
+  }
+  g.stroke();
+  g.strokeStyle = '#ffffff'; g.lineWidth = 1.5; g.beginPath(); g.moveTo(X(minute), pt); g.lineTo(X(minute), pt + ih); g.stroke();
+}
+graph.addEventListener('click', (e) => {
+  const r = graph.getBoundingClientRect();
+  $('time').value = Math.round(Math.max(0, Math.min(1439, ((e.clientX - r.left - 6) / (r.width - 12)) * 1440)));
+  updateTime();
+});
+
+// ── 갱신 ───────────────────────────────────────────────
+function updateDay() {
+  const p = params(), doy = +$('date').value;
+  day = computeDay(YEAR, doy, p);
+  const dt = new Date(Date.UTC(YEAR, 0, doy));
+  $('dateOut').textContent = `${dt.getUTCMonth() + 1}월 ${dt.getUTCDate()}일`;
+  $('orientOut').textContent = `${p.orient}° (${dirName(p.orient)})`;
+  $('sillOut').textContent = `${p.sill.toFixed(2)}m`;
+  $('topOut').textContent = `${p.top.toFixed(2)}m`;
+  $('distOut').textContent = `${p.dist}m`;
+  $('heightOut').textContent = p.height > 0 ? `${p.height}m (약 ${Math.round(p.height / FLOOR_H)}층)` : '없음';
+  $('riseOut').textContent = day.rise === null ? '해 안 뜸' : `${hhmm(day.rise)} · ${hhmm(day.set)}`;
+  $('noonOut').textContent = `${hhmm(day.noon)} · 고도 ${day.alt[day.noon].toFixed(1)}°`;
+  $('anyOut').textContent = dur(day.any);
+  $('halfOut').textContent = dur(day.half);
+  three?.applyGeometry(p);
+  updateTime();
+}
+function updateTime() {
+  const m = +$('time').value, a = day.alt[m], s = day.dirs[m];
+  const az = sunPosition(YEAR, +$('date').value, m).az;
+  $('timeOut').textContent = hhmm(m);
+  $('sunOut').textContent = a > 0 ? `고도 ${a.toFixed(1)}° · ${az.toFixed(0)}° ${dirName(az)}` : '지평선 아래';
+  $('fracOut').textContent = `${Math.round(day.frac[m] * 100)}%`;
+  three?.applySun(s, a);
+  drawGraph(m);
+}
+
+for (const id of ['date', 'orient', 'sill', 'top', 'dist', 'height']) $(id).addEventListener('input', () => {
+  if (+$('sill').value > +$('top').value - 0.6) $('sill').value = (+$('top').value - 0.6).toFixed(2); // 창 높이 최소 0.6m
+  updateDay();
+});
+$('time').addEventListener('input', updateTime);
+document.querySelectorAll('.quick button').forEach((b) => b.addEventListener('click', () => {
+  const md = b.dataset.md;
+  $('date').value = md === 'today' ? TODAY : doyFromMD(...md.split('-').map(Number));
+  updateDay();
+}));
+$('viewBtn').addEventListener('click', () => three?.setView(three.view === 'inside' ? 'outside' : 'inside'));
+let playing = false, last = 0;
+function tick(t) {
+  if (!playing) return;
+  if (t - last > 16) { $('time').value = (+$('time').value + 3) % 1440; updateTime(); last = t; }
+  requestAnimationFrame(tick);
+}
+$('playBtn').addEventListener('click', () => {
+  playing = !playing;
+  $('playBtn').textContent = playing ? '❚❚ 멈춤' : '▶ 하루 재생';
+  $('playBtn').setAttribute('aria-pressed', playing);
+  if (playing) requestAnimationFrame(tick);
+});
+addEventListener('resize', () => drawGraph(+$('time').value));
+
+updateDay();
+if (new URLSearchParams(location.search).has('test')) selfTest();
+try {
+  three = await initScene();
+  updateDay();
+} catch (err) {
+  console.error(err);
+  $('fallback').style.display = 'grid';
+}
+</script>
+</body>
+</html>
